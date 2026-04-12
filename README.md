@@ -1,5 +1,7 @@
 # Repo Guardian
 
+[English](./README.md) | [简体中文](./README.zh-CN.md)
+
 [![CI](https://github.com/teee32/repo-guardian/actions/workflows/ci.yml/badge.svg)](https://github.com/teee32/repo-guardian/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![GitHub release](https://img.shields.io/github/v/release/teee32/repo-guardian)](https://github.com/teee32/repo-guardian/releases)
@@ -24,11 +26,19 @@ Repo Guardian compresses that into one command:
 
 ## Install
 
-### From source today
+### From source
 
 ```bash
 cargo install --path .
 ```
+
+### Homebrew (macOS Apple Silicon)
+
+```bash
+brew install teee32/repo-guardian/repo-guardian
+```
+
+Tap repo: https://github.com/teee32/homebrew-repo-guardian
 
 ### Planned crates.io install
 
@@ -107,6 +117,12 @@ cache_ttl_secs = 3600
 github_token = "ghp_..."
 ```
 
+## Community support
+
+If you want to share feedback, ask questions, or show off reports, you're welcome to post on **Linux.do**:
+
+- https://linux.do/
+
 ## Distribution notes
 
 - `scorecard` is optional. If it is missing, fails, or times out, Repo Guardian falls back to a local heuristic score and records the reason in the report.
@@ -114,6 +130,7 @@ github_token = "ghp_..."
 - Cache lives in `$XDG_CACHE_HOME/repo-guardian` or `$HOME/.cache/repo-guardian` by default.
 - Current local release builds stay small at roughly **3 MB**.
 - Warm startup stays fast for `--help`, `list`, and local scans.
+- The current Homebrew tap ships the `aarch64-apple-darwin` release artifact.
 
 ## Development
 

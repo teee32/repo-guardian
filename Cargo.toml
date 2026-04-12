@@ -5,6 +5,7 @@ edition = "2021"
 description = "Tiny local-first CLI for GitHub repository health checks"
 repository = "https://github.com/teee32/repo-guardian"
 homepage = "https://github.com/teee32/repo-guardian"
+documentation = "https://docs.rs/repo-guardian"
 license = "MIT"
 authors = ["Repo Guardian contributors"]
 readme = "README.md"

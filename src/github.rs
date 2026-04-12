@@ -184,7 +184,11 @@ fn average_pr_response_hours(pulls: &[PullRequestEnvelope]) -> Option<u64> {
             count += 1;
         }
     }
-    (count > 0).then_some(total / count)
+    if count > 0 {
+        Some(total / count)
+    } else {
+        None
+    }
 }
 
 fn merge_sources<const N: usize>(sources: [DataSource; N]) -> DataSource {
@@ -205,5 +209,15 @@ fn merge_sources<const N: usize>(sources: [DataSource; N]) -> DataSource {
         DataSource::Cache
     } else {
         DataSource::Unavailable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::average_pr_response_hours;
+
+    #[test]
+    fn pr_response_hours_is_none_for_empty_input() {
+        assert_eq!(average_pr_response_hours(&[]), None);
     }
 }

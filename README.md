@@ -1,5 +1,9 @@
 # Repo Guardian
 
+[![CI](https://github.com/teee32/repo-guardian/actions/workflows/ci.yml/badge.svg)](https://github.com/teee32/repo-guardian/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
+[![GitHub release](https://img.shields.io/github/v/release/teee32/repo-guardian)](https://github.com/teee32/repo-guardian/releases)
+
 **Repo Guardian** is a tiny local-first CLI that tells you how healthy a GitHub repository looks in seconds.
 
 GitHub: https://github.com/teee32/repo-guardian
@@ -9,15 +13,24 @@ GitHub: https://github.com/teee32/repo-guardian
 - **Fast UX** — color, scores, focused advice, optional JSON
 - **Practical fixes** — generate the missing boring-but-important repo files
 
+## Why it exists
+
+Maintainers usually know something is off long before they know **what** to fix first.
+Repo Guardian compresses that into one command:
+
+- a clear `0-100` health score
+- security / community / supply-chain / maintenance breakdown
+- the top fixes that move the score fastest
+
 ## Install
 
-From the repo today:
+### From source today
 
 ```bash
 cargo install --path .
 ```
 
-Once published to crates.io, the intended install command is:
+### Planned crates.io install
 
 ```bash
 cargo install repo-guardian
@@ -34,7 +47,7 @@ rgd scan --local . --fix
 rgd list
 ```
 
-## Usage
+## Example commands
 
 ### Scan a remote repo
 
@@ -94,11 +107,13 @@ cache_ttl_secs = 3600
 github_token = "ghp_..."
 ```
 
-## Notes
+## Distribution notes
 
 - `scorecard` is optional. If it is missing, fails, or times out, Repo Guardian falls back to a local heuristic score and records the reason in the report.
 - `--fix` only modifies local repositories and never overwrites existing files.
 - Cache lives in `$XDG_CACHE_HOME/repo-guardian` or `$HOME/.cache/repo-guardian` by default.
+- Current local release builds stay small at roughly **3 MB**.
+- Warm startup stays fast for `--help`, `list`, and local scans.
 
 ## Development
 
@@ -107,9 +122,5 @@ cargo fmt
 cargo test
 cargo clippy --all-targets --all-features -- -D warnings
 cargo doc --no-deps
+cargo package
 ```
-
-## Release notes
-
-- Current release binary stays small (around 3 MB in local release builds).
-- Warm startup stays fast for `--help`, `list`, and local scans.

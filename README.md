@@ -1,131 +1,115 @@
-# Repo Guardian (`rgd`)
+# Repo Guardian
 
-Repo Guardian is a lightweight Rust CLI for quick repository health checks.
-It scans either a GitHub repository (`owner/repo`) or a local checkout,
-produces a 0-100 health score, shows a breakdown across security,
-maintenance, community, and supply-chain signals, and stores scan history for
-later review.
+**Repo Guardian** is a tiny local-first CLI that tells you how healthy a GitHub repository looks in seconds.
 
-## Features
+GitHub: https://github.com/teee32/repo-guardian
 
-- `rgd scan <owner/repo>` for remote GitHub scans
-- `rgd scan --local <path>` for local filesystem scans
-- weighted 0-100 health scoring with category breakdowns
-- `--json` output for automation and scripting
-- `rgd list` to inspect recent scan history
-- `--fix` for local scans to generate missing `SECURITY.md`,
-  `CODE_OF_CONDUCT.md`, and `CONTRIBUTING.md` from built-in templates
-- optional Scorecard CLI enrichment for remote GitHub scans when `scorecard`
-  is installed
+- **Pure CLI** — no dashboard, no cloud backend
+- **Local first** — cached GitHub data, useful even when offline
+- **Fast UX** — color, scores, focused advice, optional JSON
+- **Practical fixes** — generate the missing boring-but-important repo files
 
 ## Install
 
-### Build locally
-
-```bash
-cargo build --release
-./target/release/rgd --help
-```
-
-### Install into Cargo's bin directory
+From the repo today:
 
 ```bash
 cargo install --path .
-rgd --help
+```
+
+Once published to crates.io, the intended install command is:
+
+```bash
+cargo install repo-guardian
+```
+
+The binary name is `rgd`.
+
+## Quick start
+
+```bash
+rgd scan --local .
+rgd scan rust-lang/cargo --json
+rgd scan --local . --fix
+rgd list
 ```
 
 ## Usage
 
-### Scan a GitHub repository
+### Scan a remote repo
 
 ```bash
-rgd scan openai/openai-rust
+rgd scan rust-lang/cargo
+rgd scan https://github.com/rust-lang/cargo
 ```
 
-### Scan a local repository
+### Scan a local repo
 
 ```bash
-rgd scan --local .
+rgd scan --local ./my-project
 ```
 
-### Emit JSON
+### Auto-fix missing maintainer files
 
 ```bash
-rgd scan --local . --json
+rgd scan --local ./my-project --fix
 ```
 
-### Generate missing local policy files
+### JSON output
 
 ```bash
-rgd scan --local . --fix --json
+rgd scan rust-lang/cargo --json
 ```
 
-This creates supported missing files locally without overwriting existing ones,
-then rescans so the output reflects the new repository state.
+### Cache control
 
-### View scan history
+```bash
+rgd scan rust-lang/cargo --cache 1800
+```
+
+### List previous scans
 
 ```bash
 rgd list
-rgd list --json --limit 10
+rgd list --json
 ```
 
-## Output notes
+## What it checks
 
-- Remote scans use GitHub REST metadata plus standards-file checks.
-- Local scans use filesystem heuristics and metadata from `Cargo.toml` when it
-  is present.
-- Remote scans may be rate limited when using the GitHub API anonymously.
-- Scorecard is best-effort: if the `scorecard` binary is missing or fails,
-  Repo Guardian continues with built-in heuristics.
+- Overall health score (0-100)
+- Security / community / supply-chain / maintenance breakdown
+- Scorecard CLI integration with graceful fallback
+- GitHub signals: stars, recent commit, open issues, PR response time
+- Missing maintainer files: `SECURITY.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `LICENSE`, `dependabot`, CI workflow
 
-## Cache and history
+## Optional setup
 
-Scan history is stored in this order of precedence:
+- `GITHUB_TOKEN` — use a token for higher GitHub API rate limits
+- `.repo-guardian.toml` — optional local config
 
-1. `RGD_CACHE_DIR`
-2. `XDG_CACHE_HOME/rgd`
-3. `$HOME/.cache/rgd`
-4. `./.rgd`
+Example config:
 
-## CLI reference
-
-```text
-$ rgd --help
-Lightweight repository health scanner
-
-Usage: rgd <COMMAND>
-
-Commands:
-  scan  Scan a GitHub repository or local checkout
-  list  List prior scan history
-  help  Print this message or the help of the given subcommand(s)
+```toml
+cache_ttl_secs = 3600
+github_token = "ghp_..."
 ```
 
-```text
-$ rgd scan --help
-Scan a GitHub repository or local checkout
+## Notes
 
-Usage: rgd scan [OPTIONS] <OWNER/REPO|--local <PATH>>
+- `scorecard` is optional. If it is missing, fails, or times out, Repo Guardian falls back to a local heuristic score and records the reason in the report.
+- `--fix` only modifies local repositories and never overwrites existing files.
+- Cache lives in `$XDG_CACHE_HOME/repo-guardian` or `$HOME/.cache/repo-guardian` by default.
 
-Arguments:
-  [OWNER/REPO]  GitHub repository in owner/repo form
+## Development
 
-Options:
-      --local <PATH>  Scan a local repository path
-      --fix           Generate missing local repository policy files from built-in templates
-      --json          Emit machine-readable JSON
-  -h, --help          Print help
+```bash
+cargo fmt
+cargo test
+cargo clippy --all-targets --all-features -- -D warnings
+cargo doc --no-deps
 ```
 
-```text
-$ rgd list --help
-List prior scan history
+## Release notes
 
-Usage: rgd list [OPTIONS]
-
-Options:
-      --json           Emit machine-readable JSON
-      --limit <LIMIT>  Maximum number of history entries to show [default: 20]
-  -h, --help           Print help
-```
+- Current release binary stays small (around 3 MB in local release builds).
+- Warm startup stays fast for `--help`, `list`, and local scans.

@@ -1,49 +1,54 @@
+use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
-use clap::{ArgGroup, Args, Parser, Subcommand};
-
 #[derive(Debug, Parser)]
-#[command(author, version, about = "Lightweight repository health scanner")]
+#[command(
+    name = "rgd",
+    version,
+    about = "Repo Guardian — tiny GitHub repo health checks"
+)]
 pub struct Cli {
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Commands,
 }
 
 #[derive(Debug, Subcommand)]
-pub enum Command {
-    /// Scan a GitHub repository or local checkout.
+pub enum Commands {
+    /// Scan a GitHub repository or a local checkout.
     Scan(ScanArgs),
-    /// List prior scan history.
+    /// Show scan history from the local cache.
     List(ListArgs),
 }
 
 #[derive(Debug, Args)]
-#[command(group(
-    ArgGroup::new("target")
-        .required(true)
-        .args(["repo", "local"])
-))]
 pub struct ScanArgs {
-    /// GitHub repository in owner/repo form.
-    #[arg(value_name = "OWNER/REPO")]
-    pub repo: Option<String>,
-    /// Scan a local repository path.
-    #[arg(long, value_name = "PATH")]
-    pub local: Option<PathBuf>,
-    /// Generate missing local repository policy files from built-in templates.
+    /// Remote target, for example `owner/repo` or `https://github.com/owner/repo`.
+    pub target: Option<String>,
+
+    /// Scan a local repository path instead of a remote repo.
     #[arg(long)]
-    pub fix: bool,
-    /// Emit machine-readable JSON.
+    pub local: Option<PathBuf>,
+
+    /// Print machine-readable JSON.
     #[arg(long)]
     pub json: bool,
+
+    /// Generate missing local best-practice files when possible.
+    #[arg(long)]
+    pub fix: bool,
+
+    /// Cache time-to-live in seconds.
+    #[arg(long, default_value_t = 3_600)]
+    pub cache: u64,
 }
 
 #[derive(Debug, Args)]
 pub struct ListArgs {
-    /// Emit machine-readable JSON.
+    /// Print machine-readable JSON.
     #[arg(long)]
     pub json: bool,
-    /// Maximum number of history entries to show.
+
+    /// Number of records to show.
     #[arg(long, default_value_t = 20)]
     pub limit: usize,
 }

@@ -1,19 +1,31 @@
 [package]
 name = "repo-guardian"
 version = "0.1.0"
-edition = "2024"
-description = "Repo Guardian: lightweight repository health scanner"
+edition = "2021"
+description = "Tiny local-first CLI for GitHub repository health checks"
+repository = "https://github.com/teee32/repo-guardian"
+homepage = "https://github.com/teee32/repo-guardian"
 license = "MIT"
+authors = ["Repo Guardian contributors"]
+readme = "README.md"
+keywords = ["cli", "github", "health", "repository", "scorecard"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "rgd"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
-colored = "3"
-indicatif = "0.17"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+clap = { version = "4.6.0", features = ["derive"] }
+colored = "3.1.1"
+indicatif = "0.17.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 toml = "0.8"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"
+strip = true

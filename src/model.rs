@@ -1,220 +1,148 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ScanTarget {
-    #[serde(rename = "github", alias = "git_hub")]
-    GitHub { owner: String, repo: String },
-    #[serde(rename = "local")]
-    Local { path: String },
-}
-
-impl ScanTarget {
-    pub fn display_name(&self) -> String {
-        match self {
-            Self::GitHub { owner, repo } => format!("{owner}/{repo}"),
-            Self::Local { path } => path.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct RepoFiles {
-    pub readme: bool,
-    pub license: bool,
-    pub security_policy: bool,
-    pub code_of_conduct: bool,
-    pub contributing: bool,
-    pub ci: bool,
-    pub dependabot: bool,
-    pub cargo_lock: bool,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct RepoSummary {
-    pub name: String,
-    pub full_name: String,
-    pub description: Option<String>,
-    pub homepage: Option<String>,
-    pub license: Option<String>,
-    pub default_branch: Option<String>,
-    pub stars: Option<u64>,
-    pub forks: Option<u64>,
-    pub open_issues: Option<u64>,
-    pub archived: bool,
-    pub last_push: Option<String>,
-    pub language: Option<String>,
-    pub package_manager: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ScoreBand {
-    Excellent,
-    Good,
-    Fair,
-    Poor,
-}
-
-impl ScoreBand {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Excellent => "excellent",
-            Self::Good => "good",
-            Self::Fair => "fair",
-            Self::Poor => "poor",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Category {
-    Security,
-    Maintenance,
-    Community,
-    SupplyChain,
-}
-
-impl Category {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Security => "Security",
-            Self::Maintenance => "Maintenance",
-            Self::Community => "Community",
-            Self::SupplyChain => "Supply Chain",
-        }
-    }
+pub struct ScanReport {
+    pub scanned_at: u64,
+    pub target: TargetSummary,
+    pub overall_score: u8,
+    pub category_scores: CategoryScores,
+    pub github: GitHubMetrics,
+    pub scorecard: ScorecardSummary,
+    pub local: LocalSummary,
+    pub findings: Vec<Finding>,
+    pub top_suggestions: Vec<Suggestion>,
+    pub fixes_applied: Vec<GeneratedFile>,
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CategoryScore {
-    pub category: Category,
-    pub score: u8,
-    pub weight: u8,
-    pub summary: String,
+pub struct TargetSummary {
+    pub mode: String,
+    pub display: String,
+    pub owner: Option<String>,
+    pub repo: Option<String>,
+    pub remote_url: Option<String>,
+    pub local_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ScoreBreakdown {
+pub struct CategoryScores {
     pub security: u8,
-    pub maintenance: u8,
     pub community: u8,
     pub supply_chain: u8,
-    pub total_score: u8,
-    pub band: ScoreBand,
-    pub categories: Vec<CategoryScore>,
+    pub maintenance: u8,
 }
 
-impl ScoreBreakdown {
-    pub fn new(security: u8, maintenance: u8, community: u8, supply_chain: u8) -> Self {
-        Self::repo_guardian_default(security, maintenance, community, supply_chain)
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitHubMetrics {
+    pub source: DataSource,
+    pub stars: Option<u64>,
+    pub open_issues: Option<u64>,
+    pub last_commit_at: Option<String>,
+    pub last_commit_age_days: Option<u64>,
+    pub pr_response_hours: Option<u64>,
+}
 
-    pub fn repo_guardian_default(
-        security: u8,
-        maintenance: u8,
-        community: u8,
-        supply_chain: u8,
-    ) -> Self {
-        let categories = vec![
-            CategoryScore {
-                category: Category::Security,
-                score: security,
-                weight: 35,
-                summary: summary_for_score(security, "security posture"),
-            },
-            CategoryScore {
-                category: Category::Maintenance,
-                score: maintenance,
-                weight: 25,
-                summary: summary_for_score(maintenance, "maintenance signals"),
-            },
-            CategoryScore {
-                category: Category::Community,
-                score: community,
-                weight: 20,
-                summary: summary_for_score(community, "community readiness"),
-            },
-            CategoryScore {
-                category: Category::SupplyChain,
-                score: supply_chain,
-                weight: 20,
-                summary: summary_for_score(supply_chain, "dependency hygiene"),
-            },
-        ];
-        let weighted_total = categories.iter().fold(0_u32, |acc, category| {
-            acc + u32::from(category.score) * u32::from(category.weight)
-        });
-        let total_score = (weighted_total / 100) as u8;
-        let band = score_band(total_score);
+impl Default for GitHubMetrics {
+    fn default() -> Self {
         Self {
-            security,
-            maintenance,
-            community,
-            supply_chain,
-            total_score,
-            band,
-            categories,
+            source: DataSource::Unavailable,
+            stars: None,
+            open_issues: None,
+            last_commit_at: None,
+            last_commit_age_days: None,
+            pr_response_hours: None,
         }
-    }
-
-    pub fn overall(&self) -> u8 {
-        self.total_score
-    }
-}
-
-pub fn score_band(score: u8) -> ScoreBand {
-    match score {
-        85..=100 => ScoreBand::Excellent,
-        70..=84 => ScoreBand::Good,
-        50..=69 => ScoreBand::Fair,
-        _ => ScoreBand::Poor,
-    }
-}
-
-fn summary_for_score(score: u8, label: &str) -> String {
-    match score_band(score) {
-        ScoreBand::Excellent => format!("strong {label}"),
-        ScoreBand::Good => format!("healthy {label}"),
-        ScoreBand::Fair => format!("mixed {label}"),
-        ScoreBand::Poor => format!("needs work on {label}"),
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScorecardSummary {
-    pub enabled: bool,
-    pub source: String,
-    pub score: Option<f64>,
+    pub source: DataSource,
+    pub score_out_of_ten: Option<f64>,
+    pub normalized_score: u8,
+    pub weak_checks: Vec<WeakCheck>,
     pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ScanRecord {
-    pub id: String,
-    pub scanned_at_epoch_secs: u64,
-    pub target: ScanTarget,
-    pub summary: RepoSummary,
-    pub files: RepoFiles,
-    pub breakdown: ScoreBreakdown,
-    pub score: u8,
-    pub top_fixes: Vec<String>,
-    pub scorecard: ScorecardSummary,
-    pub source_notes: Vec<String>,
+pub struct WeakCheck {
+    pub name: String,
+    pub score_out_of_ten: Option<f64>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LocalSummary {
+    pub repo_root: Option<String>,
+    pub is_git_repo: bool,
+    pub detected_remote: Option<String>,
+    pub last_local_commit_at: Option<String>,
+    pub last_local_commit_age_days: Option<u64>,
+    pub missing_files: Vec<MissingFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HistoryStore {
-    pub version: u8,
-    pub scans: Vec<ScanRecord>,
+pub struct MissingFile {
+    pub key: String,
+    pub suggested_path: String,
+    pub description: String,
+    pub auto_fixable: bool,
 }
 
-impl Default for HistoryStore {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            scans: Vec::new(),
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Finding {
+    pub title: String,
+    pub detail: String,
+    pub category: String,
+    pub priority: u8,
+    pub auto_fixable: bool,
+    pub file_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub title: String,
+    pub detail: String,
+    pub priority: u8,
+    pub auto_fixable: bool,
+    pub file_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedFile {
+    pub path: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub scanned_at: u64,
+    pub target: String,
+    pub overall_score: u8,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DataSource {
+    Live,
+    Cache,
+    StaleCache,
+    Local,
+    Fallback,
+    Unavailable,
+}
+
+impl DataSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Cache => "cache",
+            Self::StaleCache => "stale-cache",
+            Self::Local => "local",
+            Self::Fallback => "fallback",
+            Self::Unavailable => "unavailable",
         }
     }
 }

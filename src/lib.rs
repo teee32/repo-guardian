@@ -1,2 +1,14 @@
+pub mod app;
+pub mod cache;
+pub mod cli;
+pub mod config;
+pub mod error;
+pub mod fix;
+pub mod github;
+pub mod local;
 pub mod model;
 pub mod report;
+pub mod scan;
+pub mod scorecard;
+pub mod scoring;
+pub mod time;

@@ -1,157 +1,235 @@
-use std::process::{Command, Stdio};
+use crate::cache::CacheStore;
+use crate::error::AppResult;
+use crate::model::{DataSource, ScorecardSummary, WeakCheck};
+use serde::{Deserialize, Serialize};
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct ScorecardCliOutput {
+    score: Option<f64>,
+    #[serde(default)]
+    checks: Vec<ScorecardCheck>,
+}
 
-use crate::model::{ScanTarget, ScorecardSummary};
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct ScorecardCheck {
+    name: String,
+    score: Option<f64>,
+    #[serde(default)]
+    reason: String,
+}
 
-pub fn run(target: &ScanTarget) -> ScorecardSummary {
-    let ScanTarget::GitHub { owner, repo } = target else {
-        return ScorecardSummary {
-            enabled: false,
-            source: "disabled".to_string(),
-            score: None,
-            note: Some("scorecard is only attempted for remote GitHub scans".to_string()),
-        };
+pub fn inspect(
+    cache: &CacheStore,
+    cache_ttl_secs: u64,
+    remote_url: Option<&str>,
+    local_missing: usize,
+) -> AppResult<ScorecardSummary> {
+    inspect_with(
+        cache,
+        cache_ttl_secs,
+        remote_url,
+        local_missing,
+        run_scorecard,
+    )
+}
+
+fn inspect_with<F>(
+    cache: &CacheStore,
+    cache_ttl_secs: u64,
+    remote_url: Option<&str>,
+    local_missing: usize,
+    runner: F,
+) -> AppResult<ScorecardSummary>
+where
+    F: Fn(&str) -> Result<Output, String>,
+{
+    let Some(remote_url) = remote_url else {
+        return Ok(fallback(
+            local_missing,
+            "scorecard skipped: no GitHub remote",
+        ));
     };
 
-    let repo_url = format!("https://github.com/{owner}/{repo}");
-    let child = Command::new("scorecard")
-        .args(["--repo", &repo_url, "--format", "json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-
-    match child {
-        Ok(mut child) => {
-            let deadline = Instant::now() + Duration::from_secs(8);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => match child.wait_with_output() {
-                        Ok(output) if output.status.success() => {
-                            return parse_scorecard_output(&output.stdout);
-                        }
-                        Ok(output) => {
-                            return ScorecardSummary {
-                                enabled: false,
-                                source: "scorecard-cli".to_string(),
-                                score: None,
-                                note: Some(format!(
-                                    "scorecard exited with status {}; continuing with built-in heuristics",
-                                    output.status
-                                )),
-                            };
-                        }
-                        Err(error) => {
-                            return ScorecardSummary {
-                                enabled: false,
-                                source: "scorecard-cli".to_string(),
-                                score: None,
-                                note: Some(format!(
-                                    "scorecard output could not be collected ({error}); continuing with built-in heuristics"
-                                )),
-                            };
-                        }
-                    },
-                    Ok(None) => {
-                        if Instant::now() >= deadline {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return ScorecardSummary {
-                                enabled: false,
-                                source: "scorecard-cli".to_string(),
-                                score: None,
-                                note: Some(
-                                    "scorecard timed out after 8s; continuing with built-in heuristics"
-                                        .to_string(),
-                                ),
-                            };
-                        }
-                        thread::sleep(Duration::from_millis(100));
-                    }
-                    Err(error) => {
-                        return ScorecardSummary {
-                            enabled: false,
-                            source: "scorecard-cli".to_string(),
-                            score: None,
-                            note: Some(format!(
-                                "scorecard failed to start cleanly ({error}); continuing with built-in heuristics"
-                            )),
-                        };
-                    }
-                }
-            }
+    let cache_key = format!("scorecard-{remote_url}");
+    if let Some(hit) = cache.load::<ScorecardCliOutput>("api", &cache_key, cache_ttl_secs)? {
+        if hit.fresh {
+            return Ok(from_output(hit.value, DataSource::Cache, None));
         }
-        Err(error) => ScorecardSummary {
-            enabled: false,
-            source: "scorecard-cli".to_string(),
-            score: None,
-            note: Some(format!(
-                "scorecard unavailable ({error}); continuing with built-in heuristics"
-            )),
-        },
+    }
+
+    match runner(remote_url) {
+        Ok(output) if output.status.success() => {
+            let parsed: ScorecardCliOutput = serde_json::from_slice(&output.stdout)?;
+            cache.save("api", &cache_key, &parsed)?;
+            Ok(from_output(parsed, DataSource::Live, None))
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if let Some(hit) = cache.load::<ScorecardCliOutput>("api", &cache_key, u64::MAX)? {
+                return Ok(from_output(
+                    hit.value,
+                    DataSource::StaleCache,
+                    Some(format!("scorecard failed, reused stale cache: {stderr}")),
+                ));
+            }
+            Ok(fallback(
+                local_missing,
+                &format!("scorecard unavailable: {stderr}"),
+            ))
+        }
+        Err(error) => {
+            if let Some(hit) = cache.load::<ScorecardCliOutput>("api", &cache_key, u64::MAX)? {
+                return Ok(from_output(
+                    hit.value,
+                    DataSource::StaleCache,
+                    Some(format!("scorecard fallback after command issue: {error}")),
+                ));
+            }
+            Ok(fallback(local_missing, &error))
+        }
     }
 }
 
-fn parse_scorecard_output(stdout: &[u8]) -> ScorecardSummary {
-    let parsed = serde_json::from_slice::<Value>(stdout);
-    let Ok(value) = parsed else {
-        return ScorecardSummary {
-            enabled: false,
-            source: "scorecard-cli".to_string(),
-            score: None,
-            note: Some(
-                "scorecard returned invalid JSON; continuing with built-in heuristics".to_string(),
-            ),
-        };
-    };
-
-    let score = value
-        .get("score")
-        .and_then(Value::as_f64)
-        .or_else(|| average_check_score(&value));
+fn from_output(
+    output: ScorecardCliOutput,
+    source: DataSource,
+    note: Option<String>,
+) -> ScorecardSummary {
+    let normalized_score = output
+        .score
+        .map(|value| (value * 10.0).round().clamp(0.0, 100.0) as u8)
+        .unwrap_or(50);
+    let weak_checks = output
+        .checks
+        .into_iter()
+        .filter(|check| check.score.unwrap_or(10.0) < 7.0)
+        .take(4)
+        .map(|check| WeakCheck {
+            name: check.name,
+            score_out_of_ten: check.score,
+            reason: check.reason,
+        })
+        .collect();
 
     ScorecardSummary {
-        enabled: true,
-        source: "scorecard-cli".to_string(),
-        score,
-        note: score.is_none().then(|| {
-            "scorecard output had no aggregate score; built-in heuristics remain authoritative"
-                .to_string()
-        }),
+        source,
+        score_out_of_ten: output.score,
+        normalized_score,
+        weak_checks,
+        note,
     }
 }
 
-fn average_check_score(value: &Value) -> Option<f64> {
-    let checks = value.get("checks")?.as_array()?;
-    let mut total = 0.0_f64;
-    let mut count = 0.0_f64;
+fn fallback(local_missing: usize, note: &str) -> ScorecardSummary {
+    let penalty = (local_missing as u8).saturating_mul(8);
+    let normalized = 88u8.saturating_sub(penalty).max(35);
+    ScorecardSummary {
+        source: DataSource::Fallback,
+        score_out_of_ten: Some(f64::from(normalized) / 10.0),
+        normalized_score: normalized,
+        weak_checks: Vec::new(),
+        note: Some(note.to_string()),
+    }
+}
 
-    for item in checks {
-        if let Some(score) = item.get("score").and_then(Value::as_f64) {
-            total += score;
-            count += 1.0;
+fn run_scorecard(remote_url: &str) -> Result<Output, String> {
+    let mut child = Command::new("scorecard")
+        .args(["--format", "json", "--repo", remote_url])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            format!("scorecard binary not found; using lightweight fallback ({error})")
+        })?;
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child
+                    .wait_with_output()
+                    .map_err(|error| format!("scorecard output failure: {error}"));
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(
+                    "scorecard timed out after 8s; continuing with built-in heuristics".to_string(),
+                );
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            Err(error) => return Err(format!("scorecard status failure: {error}")),
         }
     }
-
-    (count > 0.0).then_some(total / count)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::average_check_score;
-    use serde_json::json;
+    use super::inspect_with;
+    use crate::cache::CacheStore;
+    use crate::model::DataSource;
+    use std::env;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
-    fn averages_check_scores() {
-        let value = json!({
-            "checks": [
-                {"name": "Branch-Protection", "score": 7.0},
-                {"name": "Security-Policy", "score": 9.0}
-            ]
-        });
+    fn falls_back_without_remote() {
+        let cache = CacheStore::new(temp_path("scorecard-no-remote")).expect("cache");
+        let summary = inspect_with(&cache, 1, None, 2, |_remote| unreachable!()).expect("summary");
+        assert!(matches!(summary.source, DataSource::Fallback));
+        assert!(summary
+            .note
+            .unwrap_or_default()
+            .contains("no GitHub remote"));
+    }
 
-        assert_eq!(average_check_score(&value), Some(8.0));
+    #[test]
+    fn reuses_stale_cache_when_runner_fails() {
+        let cache = CacheStore::new(temp_path("scorecard-stale")).expect("cache");
+        let path = cache
+            .root()
+            .join("api")
+            .join("scorecard_https___github_com_openai_codex.json");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "saved_at": 1,
+                "value": {
+                    "score": 9.1,
+                    "checks": [{
+                        "name": "Binary-Artifacts",
+                        "score": 5.0,
+                        "reason": "missing release provenance"
+                    }]
+                }
+            }))
+            .expect("json"),
+        )
+        .expect("write cache");
+
+        let summary = inspect_with(
+            &cache,
+            0,
+            Some("https://github.com/openai/codex"),
+            0,
+            |_remote| Err("simulated failure".to_string()),
+        )
+        .expect("summary");
+
+        assert!(matches!(summary.source, DataSource::StaleCache));
+        assert_eq!(summary.normalized_score, 91);
+        assert_eq!(summary.weak_checks.len(), 1);
+    }
+
+    fn temp_path(label: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let suffix = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("repo-guardian-{label}-{suffix}"));
+        let _ = std::fs::remove_dir_all(&path);
+        path
     }
 }

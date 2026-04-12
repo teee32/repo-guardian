@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScanTarget {
+    #[serde(rename = "github", alias = "git_hub")]
     GitHub { owner: String, repo: String },
+    #[serde(rename = "local")]
     Local { path: String },
 }
 

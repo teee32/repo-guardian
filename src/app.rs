@@ -162,7 +162,7 @@ fn scan_local(path: &Path) -> AppResult<(ScanTarget, RepoSummary, RepoFiles, Vec
         .to_string();
     let path_string = canonical.display().to_string();
 
-    let files = RepoFiles {
+    let mut files = RepoFiles {
         readme: exists_any(&canonical, &["README.md", "README"]),
         license: exists_any(&canonical, &["LICENSE", "LICENSE.md"]),
         security_policy: exists_any(&canonical, &["SECURITY.md"]),
@@ -198,6 +198,7 @@ fn scan_local(path: &Path) -> AppResult<(ScanTarget, RepoSummary, RepoFiles, Vec
         summary.homepage = cargo_manifest.homepage;
         if let Some(license) = cargo_manifest.license {
             summary.license = Some(license);
+            files.license = true;
         }
         notes.push("loaded package metadata from Cargo.toml".to_string());
     }

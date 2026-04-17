@@ -3,8 +3,8 @@ use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::model::{DataSource, GitHubMetrics};
 use crate::time::{age_in_days, duration_hours_between};
-use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
+use reqwest::Client;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -79,10 +79,20 @@ impl GitHubClient {
         })
     }
 
-    pub fn fetch_metrics(&self, owner: &str, repo: &str) -> AppResult<GitHubMetrics> {
+    pub async fn fetch_metrics(&self, owner: &str, repo: &str) -> AppResult<GitHubMetrics> {
         let repo_key = format!("repo-{owner}-{repo}");
         let repo_url = format!("{}/repos/{owner}/{repo}", self.base_url);
-        let repo_response = self.fetch_json::<RepoResponse>(&repo_key, &repo_url)?;
+
+        let pulls_key = format!("pulls-{owner}-{repo}");
+        let pulls_url = format!(
+            "{}/repos/{owner}/{repo}/pulls?state=closed&per_page=10&sort=updated&direction=desc",
+            self.base_url
+        );
+
+        let (repo_response, pulls) = tokio::try_join!(
+            self.fetch_json::<RepoResponse>(repo_key, repo_url),
+            self.fetch_json::<Vec<PullRequestEnvelope>>(pulls_key, pulls_url)
+        )?;
 
         let default_branch = repo_response
             .value
@@ -94,14 +104,9 @@ impl GitHubClient {
             "{}/repos/{owner}/{repo}/commits?per_page=1&sha={default_branch}",
             self.base_url
         );
-        let commits = self.fetch_json::<Vec<CommitEnvelope>>(&commits_key, &commits_url)?;
-
-        let pulls_key = format!("pulls-{owner}-{repo}");
-        let pulls_url = format!(
-            "{}/repos/{owner}/{repo}/pulls?state=closed&per_page=10&sort=updated&direction=desc",
-            self.base_url
-        );
-        let pulls = self.fetch_json::<Vec<PullRequestEnvelope>>(&pulls_key, &pulls_url)?;
+        let commits = self
+            .fetch_json::<Vec<CommitEnvelope>>(commits_key, commits_url)
+            .await?;
 
         let last_commit_at = commits
             .value
@@ -135,14 +140,20 @@ impl GitHubClient {
         })
     }
 
-    fn fetch_json<T>(&self, cache_key: &str, url: &str) -> AppResult<Fetch<T>>
+    async fn fetch_json<T>(&self, cache_key: String, url: String) -> AppResult<Fetch<T>>
     where
-        T: DeserializeOwned + Serialize + Clone,
+        T: DeserializeOwned + Serialize + Clone + Send + 'static,
     {
-        if let Some(hit) = self
-            .cache
-            .load::<T>("api", cache_key, self.cache_ttl_secs)?
-        {
+        let cache_for_load = self.cache.clone();
+        let cache_key_for_load = cache_key.clone();
+        let ttl = self.cache_ttl_secs;
+        let cache_hit: Option<crate::cache::CacheHit<T>> = tokio::task::spawn_blocking(move || {
+            cache_for_load.load::<T>("api", &cache_key_for_load, ttl)
+        })
+        .await
+        .map_err(|error| AppError::Message(format!("cache load task panicked: {error}")))??;
+
+        if let Some(hit) = cache_hit {
             if hit.fresh {
                 return Ok(Fetch {
                     value: hit.value,
@@ -151,18 +162,49 @@ impl GitHubClient {
             }
         }
 
-        match self.http.get(url).send() {
+        #[cfg(debug_assertions)]
+        if std::env::var("RGD_TRACE_CONCURRENCY").is_ok() {
+            eprintln!(
+                "[TRACE] fetch_json start url={} t={:?}",
+                url,
+                std::time::Instant::now()
+            );
+        }
+
+        match self.http.get(&url).send().await {
             Ok(response) => {
                 let response = response.error_for_status()?;
-                let parsed: T = response.json()?;
-                self.cache.save("api", cache_key, &parsed)?;
+                let parsed: T = response.json().await?;
+
+                let cache_for_save = self.cache.clone();
+                let cache_key_for_save = cache_key.clone();
+                let parsed_for_cache = parsed.clone();
+                tokio::task::spawn_blocking(move || {
+                    cache_for_save.save("api", &cache_key_for_save, &parsed_for_cache)
+                })
+                .await
+                .map_err(|error| {
+                    AppError::Message(format!("cache save task panicked: {error}"))
+                })??;
+
                 Ok(Fetch {
                     value: parsed,
                     source: DataSource::Live,
                 })
             }
             Err(error) => {
-                if let Some(hit) = self.cache.load::<T>("api", cache_key, u64::MAX)? {
+                let cache_for_stale = self.cache.clone();
+                let cache_key_for_stale = cache_key.clone();
+                let stale_hit: Option<crate::cache::CacheHit<T>> =
+                    tokio::task::spawn_blocking(move || {
+                        cache_for_stale.load::<T>("api", &cache_key_for_stale, u64::MAX)
+                    })
+                    .await
+                    .map_err(|error| {
+                        AppError::Message(format!("cache stale task panicked: {error}"))
+                    })??;
+
+                if let Some(hit) = stale_hit {
                     return Ok(Fetch {
                         value: hit.value,
                         source: DataSource::StaleCache,
@@ -184,11 +226,7 @@ fn average_pr_response_hours(pulls: &[PullRequestEnvelope]) -> Option<u64> {
             count += 1;
         }
     }
-    if count > 0 {
-        Some(total / count)
-    } else {
-        None
-    }
+    total.checked_div(count)
 }
 
 fn merge_sources<const N: usize>(sources: [DataSource; N]) -> DataSource {

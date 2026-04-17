@@ -102,7 +102,7 @@ pub fn collect_findings(
         });
     }
 
-    findings.sort_by(|left, right| right.priority.cmp(&left.priority));
+    findings.sort_by_key(|finding| std::cmp::Reverse(finding.priority));
     findings
 }
 

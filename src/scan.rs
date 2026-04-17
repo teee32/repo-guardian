@@ -29,7 +29,7 @@ struct ScanContext {
     fixes_applied: Vec<crate::model::GeneratedFile>,
 }
 
-pub fn run_scan(args: ScanArgs, config: AppConfig, cache: CacheStore) -> AppResult<()> {
+pub async fn run_scan(args: ScanArgs, config: AppConfig, cache: CacheStore) -> AppResult<()> {
     validate_scan_args(&args)?;
 
     let ttl = if args.cache == 0 {
@@ -66,7 +66,8 @@ pub fn run_scan(args: ScanArgs, config: AppConfig, cache: CacheStore) -> AppResu
                     &config,
                     cache,
                     progress,
-                )?;
+                )
+                .await?;
                 return finish_report(report, args.json);
             }
         }
@@ -83,7 +84,8 @@ pub fn run_scan(args: ScanArgs, config: AppConfig, cache: CacheStore) -> AppResu
         &config,
         cache,
         progress,
-    )?;
+    )
+    .await?;
     finish_report(report, args.json)
 }
 
@@ -124,7 +126,7 @@ fn inspect_local(local_path: Option<&Path>) -> AppResult<LocalRepoInspection> {
     }
 }
 
-fn build_report(
+async fn build_report(
     args: &ScanArgs,
     context: ScanContext,
     config: &AppConfig,
@@ -141,7 +143,7 @@ fn build_report(
     )?;
 
     tick(&progress, "Fetching GitHub signals");
-    let github = fetch_github_metrics(&remote, config, cache.clone(), ttl);
+    let github = fetch_github_metrics(&remote, config, cache.clone(), ttl).await;
 
     tick(&progress, "Running Scorecard checks");
     let scorecard = scorecard::inspect(
@@ -219,23 +221,30 @@ fn resolve_remote(
     }
 }
 
-fn fetch_github_metrics(
+async fn fetch_github_metrics(
     remote: &Option<RemoteRepo>,
     config: &AppConfig,
     cache: CacheStore,
     ttl: u64,
 ) -> GitHubMetrics {
-    match remote {
-        Some(remote) => GitHubClient::new(config, cache, ttl)
-            .and_then(|client| client.fetch_metrics(&remote.owner, &remote.repo))
-            .unwrap_or_else(|_| GitHubMetrics {
-                source: DataSource::Unavailable,
-                ..GitHubMetrics::default()
-            }),
-        None => GitHubMetrics {
+    let Some(remote) = remote else {
+        return GitHubMetrics {
             source: DataSource::Local,
             ..GitHubMetrics::default()
+        };
+    };
+
+    let unavailable = || GitHubMetrics {
+        source: DataSource::Unavailable,
+        ..GitHubMetrics::default()
+    };
+
+    match GitHubClient::new(config, cache, ttl) {
+        Ok(client) => match client.fetch_metrics(&remote.owner, &remote.repo).await {
+            Ok(metrics) => metrics,
+            Err(_) => unavailable(),
         },
+        Err(_) => unavailable(),
     }
 }
 
@@ -370,8 +379,8 @@ mod tests {
         assert!(error.to_string().contains("unsupported repo target"));
     }
 
-    #[test]
-    fn build_report_for_local_repo_produces_local_mode() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn build_report_for_local_repo_produces_local_mode() {
         let repo_root = temp_path("local-report");
         fs::create_dir_all(&repo_root).expect("mkdir");
         init_git_repo(&repo_root);
@@ -396,6 +405,7 @@ mod tests {
             cache,
             None,
         )
+        .await
         .expect("report");
 
         assert_eq!(report.target.mode, "local");
@@ -403,8 +413,8 @@ mod tests {
         assert!(report.overall_score > 0);
     }
 
-    #[test]
-    fn run_scan_rejects_conflicting_args() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn run_scan_rejects_conflicting_args() {
         let result = run_scan(
             ScanArgs {
                 target: Some("openai/codex".to_string()),
@@ -415,7 +425,8 @@ mod tests {
             },
             AppConfig::default(),
             CacheStore::new(temp_path("conflict-cache")).expect("cache"),
-        );
+        )
+        .await;
         assert!(result.is_err());
     }
 
